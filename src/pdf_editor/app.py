@@ -25,6 +25,7 @@ from .folio import FoldShadow, Spine
 from .icons import icon
 from .ai_panel import WIDTH as AI_WIDTH
 from .ai_panel import AiPanel
+from .page_text import PageText
 from .panels import (ArrangeBar, BookmarkTree, CommentList, HomePage, QuickBar, SidePanel, Thumbs, ToolsPanel, line,
                      small_button)
 from .print_dialog import PrintDialog
@@ -58,6 +59,7 @@ class MainWindow(Features, QMainWindow):
         self.tabs: list[DocTab] = []
         self.no_tab = DocTab()  # stands in while the home page is shown
         self.tab = self.no_tab
+        self.typing: PageText | None = None  # text being corrected on the page
         self.tool_colors = {k: rgb_to_qcolor(c) for k, _, _, c, _, _ in TOOLS if c}
         self.text_font = (None, False, False)  # family, bold, italic last used for added text
         self.tool_sizes = {k: s for k, _, _, _, s, _ in TOOLS if s}
@@ -89,7 +91,7 @@ class MainWindow(Features, QMainWindow):
     def _act(self, text, slot, shortcut=None, tip=None, ico=None):
         a = QAction(text, self)
         a.setIconText("  " + text.rstrip("."))  # beside the icon in the tool panel
-        a.triggered.connect(lambda *_: slot())
+        a.triggered.connect(lambda *_: self.finish_text() and slot())
         if shortcut:
             a.setShortcut(QKeySequence(shortcut))
         if tip or shortcut:
@@ -272,6 +274,8 @@ class MainWindow(Features, QMainWindow):
             (self.a_combine, "여러 PDF를 한 권으로"), (self.a_from_files, "그림·문서를 PDF로"),
             (self.a_new, "새 백지 문서 시작"), (self.a_help, "단축키와 편집 안내")])
         self.home.openFile.connect(self.open_file)
+        self.home.forget.connect(self._forget_recent)
+        self.home.forgetAll.connect(self.clear_recent)
         self.center = QStackedWidget()
         self.center.setMinimumWidth(600)  # room for the bar that lines things up
         self.center.addWidget(self.home)
@@ -517,6 +521,8 @@ class MainWindow(Features, QMainWindow):
         self._add_tab(t)
 
     def _show_tab(self, i: int) -> None:
+        if not self.finish_text():
+            self.drop_text()
         if self.thumbs.grid:
             self._grid_off()
         self.tab = self.tabs[i - 1] if 0 < i <= len(self.tabs) else self.no_tab
@@ -541,6 +547,8 @@ class MainWindow(Features, QMainWindow):
             self.viewer.setFocus()
 
     def close_tab(self, t: DocTab) -> bool:
+        if not self.finish_text():
+            return False
         i = self.tabs.index(t) + 1
         if t is not self.tab and t.pdf.modified:
             self.tab_bar.setCurrentIndex(i)
@@ -807,6 +815,7 @@ class MainWindow(Features, QMainWindow):
         self.update_ui()
 
     def reload_all(self, keep_page: int | None = None):
+        self.drop_text()  # the page under it goes
         chosen = self.selected_pages() if self.thumbs.grid else []
         self.viewer.rebuild(keep_page)
         self.rebuild_thumbs()
@@ -945,6 +954,53 @@ class MainWindow(Features, QMainWindow):
         self._look_timer.start(0)
         self.statusBar().showMessage(f"글자 모양을 바꿨습니다 — {notes[0]}  (되돌리기: Ctrl+Z)", 10000)
 
+    # ---------------------------------------------------------------- text corrected on the page
+    def edit_text(self, pno: int, span, point=None) -> None:
+        """Open a field over the text; ``point`` (on the page) is where typing starts."""
+        if not self.finish_text():
+            return
+        self.viewer.set_hover(None)
+        self.typing = PageText(self, self.viewer, pno, span, point)
+        self.typing.finishWanted.connect(self.finish_text)
+        self.typing.dropWanted.connect(self.drop_text)
+        self.statusBar().showMessage("본문에서 바로 고치세요 · 완료: Ctrl+Enter 또는 다른 곳 클릭 · 취소: Esc")
+
+    def finish_text(self) -> bool:
+        """Put the text being corrected into the page. False: it could not be done and stays open."""
+        t = self.typing
+        if t is None:
+            return True
+        self.typing = None  # what follows may ask again
+        QApplication.setOverrideCursor(QCursor(Qt.CursorShape.WaitCursor))
+        problem = note = None
+        try:
+            note = t.apply()
+        except Exception as ex:  # noqa: BLE001 - shown to the user
+            problem = ex
+        finally:
+            QApplication.restoreOverrideCursor()
+        if problem is not None:
+            self.typing = t
+            self.error(problem)
+            t.field.setFocus()
+            return False
+        t.close()
+        self.viewer.setFocus()
+        if note is None:
+            self.statusBar().clearMessage()
+        else:
+            self.after_edit(t.pno)
+            self.statusBar().showMessage(f"글자를 고쳤습니다 — {note}  (되돌리기: Ctrl+Z)", 10000)
+        return True
+
+    def drop_text(self) -> None:
+        """Leave the page as it was."""
+        t, self.typing = self.typing, None
+        if t is not None:
+            t.close()
+            self.viewer.setFocus()
+            self.statusBar().clearMessage()
+
     def _to_pixmap(self, px, note):
         img = QImage(px.samples, px.width, px.height, px.stride, QImage.Format.Format_RGB888)
         out = QPixmap.fromImage(img.copy())
@@ -1021,57 +1077,8 @@ class MainWindow(Features, QMainWindow):
                 if span is None:
                     self.statusBar().showMessage("그 자리에서 고칠 글자를 찾지 못했습니다. 글자 위를 정확히 클릭하세요.", 5000)
                     return
-                page_pdf = pdf.page_copy(pno)
-                zoom = max(1.5, min(4.0, 26 / span.size)) * self.devicePixelRatioF()
-
-                def exact(fsize, fcolor):
-                    """Unchanged size/colour -> keep the exact original values."""
-                    if abs(fsize - round(span.size, 1)) < 0.05:
-                        fsize = span.size
-                    if rgb_to_qcolor(fcolor) == rgb_to_qcolor(span.color):
-                        fcolor = span.color
-                    return fsize, fcolor
-
-                para = pdf.paragraph_at(pno, span)
-
-                def changed(fsize, fcolor):
-                    """For a paragraph: None where the size and colour were left alone."""
-                    fsize, fcolor = exact(fsize, fcolor)
-                    return {"size": None if fsize == span.size else fsize,
-                            "color": None if fcolor == span.color else fcolor}
-
-                def preview(text, fsize, fcolor, family, bold, italic, look, whole, align):
-                    if whole:
-                        wide = para.bbox.width + 2 * span.size
-                        fits = max(1.2, min(zoom, 640 * self.devicePixelRatioF() / wide))
-                        return self._to_pixmap(*pdf.preview_paragraph(
-                            page_pdf, para, text, fits, **changed(fsize, fcolor), family=family, bold=bold,
-                            italic=italic, look=look))
-                    return self._to_pixmap(*pdf.preview_replace(
-                        page_pdf, span, text, *exact(fsize, fcolor), family, bold, italic, zoom, look, align))
-
-                dlg = TextDialog(self, "글자 수정", span.text, span.size, rgb_to_qcolor(span.color),
-                                 bold=span.is_bold, italic=span.is_italic, preview=preview,
-                                 slant=span.slant, opacity=1.0 if span.is_hidden else span.opacity,
-                                 whole=para and (para.text, len(para.lines), para.start_of(span)),
-                                 side=pdf.alignment(pno, span))
-                if not dlg.exec():
-                    return
-                text, fsize, fcolor = dlg.values()
-                fsize, fcolor = exact(fsize, fcolor)
-                family, bold, italic = dlg.font_choice()
-                look, whole = dlg.look(), dlg.is_whole()
-                QApplication.setOverrideCursor(QCursor(Qt.CursorShape.WaitCursor))
-                try:
-                    if whole:
-                        note = pdf.replace_paragraph(pno, para, text, **changed(fsize, fcolor), family=family,
-                                                     bold=bold, italic=italic, look=look)
-                    else:
-                        note = pdf.replace_span(pno, span, text, fsize, fcolor, family, bold, italic, look, dlg.align())
-                finally:
-                    QApplication.restoreOverrideCursor()
-                self.after_edit(pno)
-                self.statusBar().showMessage(f"글자를 고쳤습니다 — {note}", 10000)
+                point = data.get("point")
+                self.edit_text(pno, span, point and pdf.display_to_page(pno, *point))
                 return
             elif tool == "form":
                 f = data["field"]
@@ -1218,7 +1225,7 @@ class MainWindow(Features, QMainWindow):
         self.statusBar().showMessage(note or f"열었습니다: {path}", 15000 if note else 5000)
 
     def save(self) -> bool:
-        if self.pdf.doc is None:
+        if self.pdf.doc is None or not self.finish_text():
             return False
         if self.pdf.path is None:
             return self.save_as()
@@ -1255,7 +1262,7 @@ class MainWindow(Features, QMainWindow):
         return next((i for i, b in enumerate(buttons) if b is box.clickedButton()), len(answers) - 1)
 
     def save_as(self, told: bool = False) -> bool:
-        if self.pdf.doc is None:
+        if self.pdf.doc is None or not self.finish_text():
             return False
         if self.pdf.signed and not told and self.ask(SIGNED, ["계속", "취소"]) != 0:
             return False
@@ -1352,20 +1359,34 @@ class MainWindow(Features, QMainWindow):
         self.raise_()
         self.activateWindow()
 
+    def _recent(self) -> list[str]:
+        items = self.settings.value("recent", []) or []
+        return [items] if isinstance(items, str) else list(items)  # a list of one comes back as text
+
+    def _forget_recent(self, path):
+        self.settings.setValue("recent", [p for p in self._recent() if Path(p) != Path(path)])
+        self._refresh_recent()
+
+    def clear_recent(self):
+        if QMessageBox.question(self, "최근 파일", "최근 파일 목록을 모두 지울까요?\n"
+                                "목록만 비우고 파일은 그대로 둡니다.") == QMessageBox.StandardButton.Yes:
+            self.settings.setValue("recent", [])
+            self._refresh_recent()
+
     def _add_recent(self, path):
-        items = [p for p in (self.settings.value("recent", []) or []) if p != str(path)]
+        items = [p for p in self._recent() if p != str(path)]
         items.insert(0, str(path))
         self.settings.setValue("recent", items[:10])
         self._refresh_recent()
 
     def _refresh_recent(self):
         self.recent_menu.clear()
-        items = self.settings.value("recent", []) or []
-        if isinstance(items, str):
-            items = [items]
+        items = self._recent()
         for p in items:
             a = self.recent_menu.addAction(p)
             a.triggered.connect(lambda _=False, p=p: self.open_file(p))
+        self.recent_menu.addSeparator()
+        self.recent_menu.addAction("목록 지우기...", self.clear_recent)
         self.recent_menu.setEnabled(bool(items))
         self.home.set_recent(items)
 
@@ -1572,7 +1593,8 @@ class MainWindow(Features, QMainWindow):
             "• 떠 있는 막대: 자주 쓰는 도구. 색과 굵기는 맨 아래에 나옵니다\n"
             "• 선택: 글자를 끌어 선택하고 Ctrl+C로 복사, 오른쪽 클릭으로 형광펜\n"
             "• 메모·도형·스탬프: 선택 도구로 끌어서 옮기고, 모서리 점으로 크기 조절, Delete로 지우기\n"
-            "• 글자·그림 수정: 글자는 클릭하면 고치기, 끌면 옮기기, Shift+끌기는 한 줄 통째로\n"
+            "• 글자·그림 수정: 글자는 클릭하면 본문에서 바로 고치기, 끌면 옮기기, Shift+끌기는 한 줄 통째로\n"
+            "  고치는 중: 완료는 Ctrl+Enter나 다른 곳 클릭, 취소는 Esc, 글꼴·크기·색은 ‘글자 모양…’ 창에서 (Ctrl+Shift+D)\n"
             "  표 안의 글자를 끌면 표가 통째로, Alt+끌기는 글자만 옮기기\n"
             "  표의 세로선을 끌면 칸 너비, 가로선을 끌면 줄 높이 조절 (Shift: 세로선은 뒤 칸을 밀고, 가로선은 표 크기를 유지)\n"
             "  그림은 끌면 옮기기, 모서리 점은 크기 조절(Shift: 비율 무시), Delete로 지우기\n"
@@ -1601,6 +1623,8 @@ class MainWindow(Features, QMainWindow):
             e.acceptProposedAction()
 
     def dropEvent(self, e):
+        if not self.finish_text():
+            return
         files = self._dropped(e)
         spot = self.thumbs.mapFromGlobal(self.mapToGlobal(e.position().toPoint()))
         if self.thumbs.isVisible() and self.thumbs.rect().contains(spot):  # on the pages: add to this document
@@ -1624,6 +1648,9 @@ class MainWindow(Features, QMainWindow):
             self._joined(images, Path(images[0]).stem)
 
     def closeEvent(self, e):
+        if not self.finish_text():
+            e.ignore()
+            return
         for t in list(self.tabs):
             if t.pdf.modified:
                 self.tab_bar.setCurrentIndex(self.tabs.index(t) + 1)

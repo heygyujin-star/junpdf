@@ -8,11 +8,11 @@ import zlib
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (QAction, QColor, QFont, QFontMetrics, QGuiApplication, QIcon, QLinearGradient, QPainter, QPen, QPolygonF,
                            QTextOption)
 from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget,
-                               QListWidgetItem, QPushButton, QSizePolicy, QStyle, QStyledItemDelegate, QToolButton,
+                               QListWidgetItem, QMenu, QPushButton, QSizePolicy, QStyle, QStyledItemDelegate, QToolButton,
                                QToolTip, QVBoxLayout, QWidget)
 
 from . import fonts
@@ -359,9 +359,19 @@ def file_size(n: int) -> str:
     return f"{n / 1048576:.1f} MB" if n >= 1048576 else f"{max(1, round(n / 1024))} KB"
 
 
+def file_menu(parent: QWidget, path: str, at) -> None:
+    """What can be done with a recent file, at the right button of the mouse."""
+    m = QMenu(parent)
+    m.addAction("열기", lambda: parent.openFile.emit(path))
+    m.addAction("목록에서 지우기", lambda: parent.forget.emit(path))
+    m.exec(at)
+    m.deleteLater()
+
+
 class BookShelf(QWidget):
     """Recent files as books: the larger the file, the thicker the book."""
     openFile = Signal(str)
+    forget = Signal(str)  # take the file off the list; the file itself stays
     GAP, BOARD = 10, 9
 
     def __init__(self):
@@ -472,12 +482,19 @@ class BookShelf(QWidget):
         if e.button() == Qt.MouseButton.LeftButton and i >= 0:
             self.openFile.emit(str(self.books[i][0]))
 
+    def contextMenuEvent(self, e):
+        i = self._book_at(QPointF(e.pos()))
+        if i >= 0:
+            file_menu(self, str(self.books[i][0]), e.globalPos())
+
     def keyPressEvent(self, e):
         step = {Qt.Key.Key_Left: -1, Qt.Key.Key_Right: 1}.get(e.key())
         if step and self.books:
             self._point(max(0, min(len(self.books) - 1, self.at + step)))
         elif e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space) and self.at >= 0:
             self.openFile.emit(str(self.books[self.at][0]))
+        elif e.key() == Qt.Key.Key_Delete and self.at >= 0:
+            self.forget.emit(str(self.books[self.at][0]))
         else:
             super().keyPressEvent(e)
 
@@ -487,6 +504,11 @@ class FileRow(QStyledItemDelegate):
 
     def sizeHint(self, opt, index) -> QSize:
         return self.parent().gridSize()
+
+    @staticmethod
+    def cross(row: QRect) -> QRect:
+        """Where the row has its button to take the file off the list."""
+        return QRect(row.right() - 36, row.center().y() - 12, 26, 26)
 
     def paint(self, p: QPainter, opt, index):
         path, when = index.data(Qt.ItemDataRole.UserRole), index.data(Qt.ItemDataRole.UserRole + 1)
@@ -499,7 +521,7 @@ class FileRow(QStyledItemDelegate):
         p.setBrush(QColor("white"))
         p.drawRoundedRect(r, 6, 6)
         icon("pdf", ACCENT).paint(p, int(r.left()) + 10, int(r.center().y()) - 11, 22, 22)
-        text = r.adjusted(42, 5, -96, -5)
+        text = r.adjusted(42, 5, -122, -5)
         half = text.height() / 2
         f = QFont(opt.font)
         f.setBold(True)
@@ -513,17 +535,29 @@ class FileRow(QStyledItemDelegate):
         p.setPen(QColor("#6b6353"))
         folder = QFontMetrics(f).elidedText(str(path.parent), Qt.TextElideMode.ElideMiddle, int(text.width()))
         p.drawText(QRectF(text.left(), text.top() + half, text.width(), half), Qt.AlignmentFlag.AlignVCenter, folder)
-        p.drawText(r.adjusted(0, 0, -12, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+        p.drawText(r.adjusted(0, 0, -40, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
                    when.strftime("%Y.%m.%d"))
+        cross = self.cross(opt.rect)
+        hot = self.parent().hot == index.row()
+        if hot:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor("#f6e3df"))
+            p.drawRoundedRect(cross, 5, 5)
+        icon("close", "#b3372a" if hot else "#8d8574").paint(p, cross.adjusted(5, 5, -5, -5))
         p.restore()
 
 
 class FileList(QListWidget):
     """The same files with their folders, in two columns where there is room."""
+    openFile = Signal(str)
+    forget = Signal(str)
     ROW = 54
 
     def __init__(self):
         super().__init__()
+        self.hot = -1  # the row whose cross the mouse is on
+        self.itemClicked.connect(lambda it: self.openFile.emit(it.data(Qt.ItemDataRole.UserRole)))
+        self.itemActivated.connect(lambda it: self.openFile.emit(it.data(Qt.ItemDataRole.UserRole)))
         self.setObjectName("files")
         self.setItemDelegate(FileRow(self))
         self.setFlow(QListWidget.Flow.LeftToRight)
@@ -535,6 +569,7 @@ class FileList(QListWidget):
 
     def set_files(self, books: list[tuple[Path, int, datetime]]) -> None:
         self.clear()
+        self.hot = -1
         for path, size, when in books:
             it = QListWidgetItem(path.name)
             it.setData(Qt.ItemDataRole.UserRole, str(path))
@@ -542,6 +577,55 @@ class FileList(QListWidget):
             it.setToolTip(f"{path}\n{file_size(size)}")
             self.addItem(it)
         self._fit()
+
+    def _cross_at(self, pos) -> int:
+        it = self.itemAt(pos)
+        return self.row(it) if it and FileRow.cross(self.visualItemRect(it)).contains(pos) else -1
+
+    def _point(self, row: int):
+        if row != self.hot:
+            self.hot = row
+            self.viewport().update()
+
+    def mouseMoveEvent(self, e):
+        self._point(self._cross_at(e.position().toPoint()))
+        super().mouseMoveEvent(e)
+
+    def leaveEvent(self, e):
+        self._point(-1)
+        super().leaveEvent(e)
+
+    def mousePressEvent(self, e):
+        if self._cross_at(e.position().toPoint()) < 0:  # the cross must not open the file
+            super().mousePressEvent(e)
+
+    def mouseDoubleClickEvent(self, e):
+        if self._cross_at(e.position().toPoint()) < 0:
+            super().mouseDoubleClickEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        row = self._cross_at(e.position().toPoint())
+        if row < 0:
+            super().mouseReleaseEvent(e)
+        elif e.button() == Qt.MouseButton.LeftButton:
+            self.forget.emit(self.item(row).data(Qt.ItemDataRole.UserRole))
+
+    def viewportEvent(self, e):
+        if e.type() == QEvent.Type.ToolTip and self._cross_at(e.pos()) >= 0:
+            QToolTip.showText(e.globalPos(), "목록에서 지우기 (파일은 그대로 둡니다)", self)
+            return True
+        return super().viewportEvent(e)
+
+    def contextMenuEvent(self, e):
+        it = self.itemAt(e.pos())
+        if it:
+            file_menu(self, it.data(Qt.ItemDataRole.UserRole), e.globalPos())
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key.Key_Delete and self.currentItem():
+            self.forget.emit(self.currentItem().data(Qt.ItemDataRole.UserRole))
+        else:
+            super().keyPressEvent(e)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)

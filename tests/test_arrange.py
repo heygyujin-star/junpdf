@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QApplication
 import pdf_editor.app as appmod
 from pdf_editor import arrange
 from pdf_editor.arrange import Item
-from pdf_editor.dialogs import FormDialog, TextDialog
+from pdf_editor.dialogs import FormDialog
 
 MALGUN = r"C:\Windows\Fonts\malgun.ttf"
 PAGE = pymupdf.Rect(0, 0, 600, 800)
@@ -210,13 +210,14 @@ def test_drag_all_together(w):
     assert images(w)[1].rect.y0 == pytest.approx(450, abs=1) and len(chosen(w)) == 2
 
 
-def test_clicks_still_edit(w, monkeypatch):
-    seen = []
-    monkeypatch.setattr(TextDialog, "exec", lambda d: seen.append(d.edit.toPlainText()) or False)
+def test_clicks_still_edit(w):
     click(w, find(w, "둘째"), Qt.KeyboardModifier.NoModifier)
+    assert w.typing.field.text() == "둘째 줄"
+    w.drop_text()
     w.viewer.choose(0, [find(w, "둘째").key, find(w, "셋째").key])
     click(w, find(w, "셋째"), Qt.KeyboardModifier.NoModifier)
-    assert seen == ["둘째 줄", "셋째 줄 글자"] and not chosen(w)
+    assert w.typing.field.text() == "셋째 줄 글자" and not chosen(w)
+    w.drop_text()
 
 
 def test_swap_does_not_lose_text(w):

@@ -4,6 +4,8 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from pathlib import Path
+
 import pymupdf
 import pytest
 from PySide6.QtCore import QPoint, QSettings, Qt
@@ -380,3 +382,44 @@ def test_shelf_of_recent_files(qapp, tmp_path, w):
     assert shelf.places()[-1].right() <= 500  # many thick books are squeezed in
     w.home.set_recent([])
     assert not shelf.books and not w.home.recent.isVisibleTo(w.home)
+
+
+def test_recent_files_can_be_forgotten(qapp, tmp_path, w, monkeypatch):
+    files = [tmp_path / f"{n}.pdf" for n in "abcd"]
+    for f in files:
+        make_pdf(f)
+    w.settings.setValue("recent", [str(f) for f in files] + [str(tmp_path / "gone.pdf")])
+    w._refresh_recent()
+    w.tab_bar.setCurrentIndex(0)
+    qapp.processEvents()
+    rows, shelf, tabs = w.home.recent, w.home.shelf, len(w.tabs)
+
+    def left():
+        return [Path(p).stem for p in w._recent()]
+    # the cross of a row takes it off the list, and neither opens nor deletes the file
+    cross = rows.itemDelegate().cross(rows.visualItemRect(rows.item(1))).center()
+    QTest.mouseClick(rows.viewport(), Qt.MouseButton.LeftButton, pos=cross)
+    assert left() == ["a", "c", "d", "gone"] and len(w.tabs) == tabs and files[1].exists()
+    rows.setCurrentRow(0)
+    QTest.keyClick(rows, Qt.Key.Key_Delete)
+    assert left() == ["c", "d", "gone"]
+    shelf._point(0)
+    QTest.keyClick(shelf, Qt.Key.Key_Delete)
+    assert left() == ["d", "gone"] and [b[0].stem for b in shelf.books] == ["d"]
+    # the rest of a row still opens the file
+    QTest.mouseClick(rows.viewport(), Qt.MouseButton.LeftButton, pos=rows.visualItemRect(rows.item(0)).center())
+    assert w.tab.title == "d.pdf"
+    # all at once, after a question; a file that is gone goes too
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.No)
+    w.home.clear_btn.click()
+    assert left() == ["d", "gone"]
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    w.home.clear_btn.click()
+    assert left() == [] and not shelf.books and not w.recent_menu.isEnabled()
+    assert not w.home.clear_btn.isVisibleTo(w.home) and all(f.exists() for f in files)
+
+
+def test_recent_list_of_one_file(w, tmp_path):
+    w.settings.setValue("recent", str(tmp_path / "in.pdf"))  # how QSettings gives back a list of one
+    w._add_recent(str(tmp_path / "b.pdf"))
+    assert w._recent() == [str(tmp_path / "b.pdf"), str(tmp_path / "in.pdf")]

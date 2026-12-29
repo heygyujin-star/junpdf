@@ -12,7 +12,7 @@ from PySide6.QtGui import (QColor, QCursor, QFont, QFontMetrics, QIcon, QImage, 
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColorDialog, QComboBox,
                                QCompleter, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
                                QFormLayout, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                               QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QRadioButton, QScrollArea,
+                               QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
                                QSlider, QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
 from . import fonts
@@ -60,24 +60,23 @@ SIDES = {"left": "왼쪽", "center": "가운데", "right": "오른쪽"}
 
 
 class TextDialog(QDialog):
+    touched = Signal()  # something about the look was changed
+
     def __init__(self, parent, title, text="", size=12.0, color=QColor("black"),
                  bold=False, italic=False, preview=None, auto_font=AUTO_FONT, family=None,
-                 slant=None, opacity=1.0, fixed_text=False, whole=None, side=None):
+                 slant=None, opacity=1.0, fixed_text=False, side=None):
         """``preview(text, size, color, family, bold, italic)`` -> (QPixmap, note) also turns on
         the choice of font. ``auto_font`` names the automatic choice, ``family`` is the
         font to start with. ``slant`` (not None) and ``opacity`` add the finer settings,
         which ``preview`` then gets as a last argument. ``fixed_text``: only the look is
-        to be changed. ``whole``: (text, lines, where to start typing) of the paragraph
-        ``text`` is a line of, to choose between the two; ``side``: how the line is aligned
-        ("left", "center", "right"), to choose another side."""
+        to be changed. ``side``: how the line is aligned ("left", "center", "right"), to
+        choose another side, which ``preview`` then gets as ``align``."""
         super().__init__(parent)
         self.setWindowTitle(title)
         self.resize(440, 280)
         lay = QVBoxLayout(self)
         self.edit = QPlainTextEdit(text)
-        self.whole = self.side = None
-        if whole is not None:
-            self._add_scope(lay, text, whole)
+        self.side = None
         self.edit.setPlaceholderText("여기에 글자를 입력하세요 (줄바꿈 가능)")
         lay.addWidget(self.edit)
         form = QFormLayout()
@@ -99,7 +98,6 @@ class TextDialog(QDialog):
             for name, value in ((f"자동 ({SIDES[side]})", "auto"), *((v, k) for k, v in SIDES.items())):
                 self.side.addItem(name, value)
             form.addRow("맞춤", self.side)
-            self._scope_changed()
         self.finer = None
         if slant is not None:
             self._add_finer(form, slant, opacity)
@@ -117,40 +115,9 @@ class TextDialog(QDialog):
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
+        self.buttons = bb
         self.edit.setFocus()
-        if whole is None:
-            self.edit.selectAll()
-
-    def _add_scope(self, lay, line, whole):
-        text, count, start = whole
-        self._texts = {True: text, False: line}  # each keeps what was typed into it
-        self.whole = QRadioButton(f"문단 전체 ({count}줄, 줄바꿈 자동)")
-        only = QRadioButton("이 줄만")
-        self.whole.setChecked(True)
-        row = QHBoxLayout()
-        row.setSpacing(18)
-        row.addWidget(self.whole)
-        row.addWidget(only)
-        row.addStretch(1)
-        lay.addLayout(row)
-        self.edit.setPlainText(text)
-        at = self.edit.textCursor()
-        at.setPosition(min(start, len(text)))
-        self.edit.setTextCursor(at)
-
-        def switch(on):
-            self._texts[not on] = self.edit.toPlainText()
-            self.edit.setPlainText(self._texts[on])
-            self._scope_changed()
-        self.whole.toggled.connect(switch)
-
-    def _scope_changed(self):
-        if self.side is not None:  # a paragraph keeps its own way
-            self.side.setEnabled(not self.is_whole())
-
-    def is_whole(self) -> bool:
-        """Whether the text is that of the whole paragraph."""
-        return self.whole is not None and self.whole.isChecked()
+        self.edit.selectAll()
 
     def align(self) -> str:
         return "auto" if self.side is None else self.side.currentData()
@@ -249,8 +216,6 @@ class TextDialog(QDialog):
     def _add_preview(self, lay, preview):
         self._preview = preview
         self.resize(560, 500 if self.finer is None else 660)
-        if self.whole is not None:
-            self.resize(740, 760)
         self.note = QLabel()
         self.note.setWordWrap(True)
         self.note.setStyleSheet("color:#4b5563;")
@@ -259,7 +224,7 @@ class TextDialog(QDialog):
         area = QScrollArea()
         area.setWidget(self.view)
         area.setWidgetResizable(True)
-        area.setMinimumHeight(110 if self.whole is None else 190)
+        area.setMinimumHeight(110)
         lay.addWidget(QLabel("미리보기"))
         lay.addWidget(area)
         lay.addWidget(self.note)
@@ -267,13 +232,16 @@ class TextDialog(QDialog):
         self._timer.setSingleShot(True)
         self._timer.setInterval(350)
         self._timer.timeout.connect(self._show_preview)
-        if self.side is not None:
-            self.side.currentIndexChanged.connect(lambda *_: self._timer.start())
-        for changed in (self.edit.textChanged, self.size.valueChanged, self.color.colorChanged,
+        self.edit.textChanged.connect(self._timer.start)
+        for changed in (*(() if self.side is None else (self.side.currentIndexChanged,)), self.size.valueChanged, self.color.colorChanged,
                         self.family.currentIndexChanged, self.bold.toggled, self.italic.toggled,
                         *(self.finer or ())):
-            changed.connect(lambda *_: self._timer.start())
+            changed.connect(self._touched)
         self._show_preview()
+
+    def _touched(self, *_):
+        self._timer.start()
+        self.touched.emit()
 
     def _fix_family(self):
         """Typed text that is no font name goes back to the last valid choice."""
@@ -300,7 +268,7 @@ class TextDialog(QDialog):
             pixmap, note = self._preview(text, size, color, *self.font_choice(),
                                          *(() if self.finer is None else (self.look(),)),
                                          **({} if self.side is None else
-                                            {"whole": self.is_whole(), "align": self.align()}))
+                                            {"align": self.align()}))
             self.view.setPixmap(pixmap)
             self.note.setText(note)
         except Exception as e:  # noqa: BLE001 - shown to the user, the edit itself is not done

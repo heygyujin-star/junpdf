@@ -29,6 +29,8 @@ QToolButton::menu-indicator { image: none; }
 QToolButton#entry { text-align: left; padding: 7px 10px; }
 
 QFrame#quick { background: #ffffff; border: 1px solid #ddd3bd; border-radius: 10px; }
+QFrame#textBar { background: #ffffff; border: 1px solid #ddd3bd; border-radius: 10px; }
+QFrame#textBar QPushButton { padding: 5px 11px; border-radius: 6px; }
 QFrame#line { background: #e5ddca; border: none; }
 QFrame#updateBar { background: #fffdf6; border: none; border-bottom: 1px solid #e3cf9f; }
 QLabel#title { font-size: 12pt; font-weight: 700; color: #1b1f1d; }

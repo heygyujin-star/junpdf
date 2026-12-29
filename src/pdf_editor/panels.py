@@ -275,6 +275,8 @@ class ArrangeBar(QFrame):
 class HomePage(QScrollArea):
     """The library: commands to start with, and the recent files on a shelf."""
     openFile = Signal(str)
+    forget = Signal(str)  # one file off the list of recent files
+    forgetAll = Signal()
 
     def __init__(self, open_action: QAction, cards: list[tuple[QAction, str]]):
         super().__init__()
@@ -326,13 +328,19 @@ class HomePage(QScrollArea):
         self.shelf_hint = QLabel("책을 누르면 바로 열립니다 · 두꺼울수록 큰 파일")
         self.shelf_hint.setObjectName("small")
         h.addWidget(self.shelf_hint)
+        self.clear_btn = QPushButton("목록 지우기")
+        self.clear_btn.setToolTip("최근 파일 목록을 모두 비웁니다. 파일은 그대로 둡니다.")
+        self.clear_btn.clicked.connect(self.forgetAll)
+        h.addSpacing(8)
+        h.addWidget(self.clear_btn)
         v.addLayout(h)
         self.shelf = BookShelf()
         self.shelf.openFile.connect(self.openFile)
         v.addWidget(self.shelf)
         self.recent = FileList()
-        self.recent.itemClicked.connect(lambda it: self.openFile.emit(it.data(Qt.ItemDataRole.UserRole)))
-        self.recent.itemActivated.connect(lambda it: self.openFile.emit(it.data(Qt.ItemDataRole.UserRole)))
+        self.recent.openFile.connect(self.openFile)
+        for part in (self.shelf, self.recent):
+            part.forget.connect(self.forget)
         v.addWidget(self.recent)
         lay.addWidget(case)
         lay.addStretch(1)
@@ -349,6 +357,7 @@ class HomePage(QScrollArea):
         self.recent.set_files(books)
         self.recent.setVisible(bool(books))
         self.shelf_hint.setVisible(bool(books))
+        self.clear_btn.setVisible(bool(paths))  # also for files that are gone by now
 
 
 # ====================================================================== right side

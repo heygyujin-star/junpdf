@@ -693,6 +693,8 @@ class AiPanel(QWidget):
 
     def _change(self, chat: Chat, turn, tab, call: str, name: str, args: dict) -> None:
         """Something that changes the document: shown first, done when the person says so."""
+        if not self.win.finish_text():  # text being corrected on the page goes in first
+            raise ValueError("the user is editing text on the page; try again later")
         plan = docwork.preview(tab.pdf, name, args)  # ValueError when it cannot be done: told to Claude
 
         def change():
