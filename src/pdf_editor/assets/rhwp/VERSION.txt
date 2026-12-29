@@ -1,0 +1,1 @@
+rhwp 0.9.3 (@rhwp/core on npm), https://github.com/edwardkim/rhwp, MIT
