@@ -1,4 +1,4 @@
-"""Text corrected where it stands: an input field over the page, a small bar beside it, and the
+"""Text corrected or added where it stands: an input field over the page, a small bar beside it, and the
 look of the letters in a window of its own."""
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBo
 from . import fonts
 from .common import ACCENT, rgb_to_qcolor
 from .dialogs import TextDialog
-from .document import Look
+from .document import Look, SpanInfo
 
 SPAN = QTextFormat.Property.UserProperty.value + 1  # which piece of the page a letter looks like
 EDGE, MARGIN = 1, 4  # frame of the field and room around its text, in pixels
@@ -97,13 +97,16 @@ class PageText(QObject):
     """One correction, from the click on the text to ``apply`` or ``close``."""
     finishWanted = Signal()
     dropWanted = Signal()
+    adding = False
+    told = "글자를 고쳤습니다"
 
     def __init__(self, win, viewer, pno: int, span, point: pymupdf.Point | None = None):
         super().__init__(win)
         self.win, self.viewer, self.pdf, self.pno, self.span = win, viewer, viewer.pdf, pno, span
-        self.para = self.pdf.paragraph_at(pno, span)
+        self.para, self.side = (None, "left") if self.adding else (
+            self.pdf.paragraph_at(pno, span), self.pdf.alignment(pno, span))
         self.whole = self.para is not None
-        self.side = self.pdf.alignment(pno, span)
+        self.friends: tuple = ()  # parts of the window that may be used while typing goes on
         self.page_pdf: bytes | None = None
         self.look: LookWindow | None = None
         self.spans: list = []
@@ -115,12 +118,13 @@ class PageText(QObject):
         a = pymupdf.Point(0, 0) * self.turned
         b = pymupdf.Point(span.dir) * self.turned
         self.level = abs(b.y - a.y) < 0.01 and b.x > a.x  # else it is written level beside its place
-        area = self.para.bbox if self.para else span.bbox
-        self.paper, _ = self.pdf._colours_at(page, area)
+        paper = "transparent"  # new text is written over what is there
+        if not self.adding:
+            paper = rgb_to_qcolor(self.pdf._colours_at(page, self.para.bbox if self.para else span.bbox)[0]).name()
         self.page = viewer.pages[pno]
 
         self.field = Field(viewer.container)
-        self.field.setStyleSheet(f"QTextEdit#pageText {{ background: {rgb_to_qcolor(self.paper).name()}; padding: 0;"
+        self.field.setStyleSheet(f"QTextEdit#pageText {{ background: {paper}; padding: 0;"
                                  f" color: {rgb_to_qcolor(span.color).name()};"
                                  f" border: {EDGE}px solid {ACCENT}; selection-background-color: {ACCENT}; }}")
         self.bar = self._make_bar()
@@ -177,7 +181,7 @@ class PageText(QObject):
                 owners.append(last)
         else:
             original, owners = self.span.text, [self.span] * len(self.span.text)
-        self.spans = list({id(s): s for s in owners}.values())
+        self.spans = list({id(s): s for s in owners}.values()) or [self.span]
         number = {id(s): i for i, s in enumerate(self.spans)}
         field.blockSignals(True)
         field.clear()
@@ -302,10 +306,13 @@ class PageText(QObject):
             b.setLeftMargin((p.left - edge) * k)
             b.setTextIndent((p.first - p.left) * k)
         else:
-            side = self.side if not self.look or self.look.align() == "auto" else self.look.align()
+            side = self.side if self.adding or not self.look or self.look.align() == "auto" else self.look.align()
+            if self.adding:
+                b.setLineHeight(self.leading() * k, QTextBlockFormat.LineHeightTypes.FixedHeight.value)
             b.setAlignment({"center": Qt.AlignmentFlag.AlignHCenter, "right": Qt.AlignmentFlag.AlignRight}.get(
                 side, Qt.AlignmentFlag.AlignLeft))
         at.setBlockFormat(b)
+        at.setBlockCharFormat(shown[0])  # for an empty line
         at.endEditBlock()
         if not self.field.text():
             self.field.setCurrentCharFormat(shown[0])
@@ -392,8 +399,9 @@ class PageText(QObject):
             self.place()
         elif kind == QEvent.Type.MouseButtonPress and isinstance(obj, QWidget) and obj.window() is self.win \
                 and not isinstance(obj, QScrollBar) \
-                and not any(obj is w or w.isAncestorOf(obj) for w in (self.field, self.bar)):
-            return not self.win.finish_text()  # a click elsewhere puts the text in first
+                and not any(obj is w or w.isAncestorOf(obj) for w in (self.field, self.bar, *self.friends)):
+            only = self.adding and obj is self.page and e.button() == Qt.MouseButton.LeftButton and self.field.text().strip()
+            return not self.win.finish_text() or bool(only)  # a click elsewhere puts the text in first
         return False
 
     # ---------------------------------------------------------------- the look, in its own window
@@ -415,17 +423,21 @@ class PageText(QObject):
         return self.win._to_pixmap(*self.pdf.preview_replace(
             self.page_pdf, self.span, text, *self._sized(w), family, bold, italic, zoom, look, align))
 
+    def _make_look(self) -> LookWindow:
+        s = self.span
+        w = LookWindow(self.win, self.field.text(), s.size, rgb_to_qcolor(s.color), bold=s.is_bold,
+                       italic=s.is_italic, preview=self._preview, slant=s.slant,
+                       opacity=1.0 if s.is_hidden else s.opacity, side=self.side)
+        w.side.setEnabled(not self.whole)
+        return w
+
     def show_look(self) -> None:
         if self.look is None:
-            s = self.span
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
             try:
-                w = LookWindow(self.win, self.field.text(), s.size, rgb_to_qcolor(s.color), bold=s.is_bold,
-                               italic=s.is_italic, preview=self._preview, slant=s.slant,
-                               opacity=1.0 if s.is_hidden else s.opacity, side=self.side)
+                w = self._make_look()
             finally:
                 QApplication.restoreOverrideCursor()
-            w.side.setEnabled(not self.whole)
             w.touched.connect(self._look_changed)
             w.reset.connect(self._reset_look)
             self.look = w
@@ -490,3 +502,94 @@ class PageText(QObject):
                 w.deleteLater()
         self.look = None
         self.deleteLater()
+
+
+class NewText(PageText):
+    """Text added at ``point``, which is its top left corner."""
+    adding = True
+    told = "글자를 넣었습니다"
+
+    def __init__(self, win, viewer, pno: int, point: pymupdf.Point, size: float, color, font: tuple):
+        self.point, self.style = point, (size, color, *font)  # size, colour, family, bold, italic
+        self.leadings: dict[tuple, float] = {}
+        page = viewer.pdf.page(pno)
+        self.turn_back = page.derotation_matrix
+        across = pymupdf.Point(1, 0) * self.turn_back - pymupdf.Point(0, 0) * self.turn_back
+        self.corner = point * page.rotation_matrix
+        super().__init__(win, viewer, pno, SpanInfo("", pymupdf.Rect(), point, size, color, dir=(across.x, across.y)))
+        self.friends = (win.color_btn, win.size_spin)
+
+    def now(self) -> tuple:
+        """Size, colour, family (None: the usual one), bold, italic."""
+        w = self.look
+        if w is None:
+            return self.style
+        _, size, color = w.values()
+        return size, color, w.font_choice()[0], w.bold.isChecked(), w.italic.isChecked()
+
+    def set_style(self, size: float | None = None, color=None) -> None:
+        """From the tool bar."""
+        w, old = self.look, self.style
+        self.style = (size or old[0], color or old[1], *old[2:])
+        if w is not None:
+            quiet = w.blockSignals(True)
+            if size:
+                w.size.setValue(size)
+            if color:
+                w.color.setColor(rgb_to_qcolor(color))
+            w.blockSignals(quiet)
+            w._timer.start()
+        self._look_changed()
+
+    def leading(self) -> float:
+        """Line distance in points."""
+        size, _, *font = self.now()
+        if tuple(font) not in self.leadings:
+            choice = self.pdf.new_text_font("가", *font)
+            self.leadings[tuple(font)] = self.pdf._leading(choice.font) if choice else 1.2
+        return size * self.leadings[tuple(font)]
+
+    def _dress(self) -> None:
+        size, x, y = self.now()[0], self.corner.x, self.corner.y
+        self.span.bbox = (pymupdf.Rect(x, y, x + 5 * size, y + 1.1 * size) * self.turn_back).normalize()
+        self.span.origin = pymupdf.Point(x, y + 0.88 * size) * self.turn_back  # as ``add_text`` does
+        super()._dress()
+
+    def _format(self, i: int) -> QTextCharFormat:
+        size, color, family, bold, italic = self.now()
+        f = QFont(family or fonts.default_family(self.pdf.font_file) or "Malgun Gothic")
+        f.setPointSizeF(max(1.0, size * self.scale * 72 / self.field.logicalDpiY()))
+        f.setBold(bold)
+        f.setItalic(italic)
+        out = QTextCharFormat()
+        out.setFont(f)
+        out.setForeground(rgb_to_qcolor(color))
+        out.setProperty(SPAN, i)
+        return out
+
+    def _make_look(self) -> LookWindow:
+        size, color, family, bold, italic = self.style
+        usual = fonts.default_family(self.pdf.font_file)
+        w = LookWindow(self.win, self.field.text(), size, rgb_to_qcolor(color), bold=bold, italic=italic,
+                       preview=self._preview, family=family, auto_font=f"기본 ({usual})" if usual else "기본 글꼴")
+        w.resize(430, 380)
+        return w
+
+    def _preview(self, text, size, color, family, bold, italic):
+        if self.look is None:  # still being built
+            return QPixmap(), ""
+        self.page_pdf = self.page_pdf or self.pdf.page_copy(self.pno)
+        zoom = max(1.5, min(4.0, 26 / size)) * self.win.devicePixelRatioF()
+        return self.win._to_pixmap(*self.pdf.preview_add(self.page_pdf, self.point, text, size, color, family,
+                                                         bool(bold), bool(italic), zoom))
+
+    def apply(self) -> str | None:
+        QGuiApplication.inputMethod().commit()
+        if self.look:
+            self.look._fix_family()
+        text, (size, color, family, bold, italic) = self.field.text(), self.now()
+        if not text.strip():
+            return None
+        note = self.pdf.add_text(self.pno, self.point, text, size, color, family, bold, italic)
+        self.win.keep_text_style(size, color, (family, bold, italic))
+        return note

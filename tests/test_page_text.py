@@ -181,6 +181,68 @@ def test_turned_text_is_written_level(w):
     assert w.finish_text() and span(w, "Other").dir == pytest.approx((0, -1), abs=0.01)
 
 
+def press(w, x, y):
+    k = w.viewer.scale
+    QTest.mouseClick(w.viewer.pages[0], Qt.MouseButton.LeftButton, pos=QPoint(round(x * k), round(y * k)))
+    QApplication.processEvents()
+
+
+@pytest.mark.parametrize("turned", [0, 90])
+def test_new_text_is_typed_where_it_goes(w, turned):
+    if turned:
+        w.pdf.rotate_page(0, turned)
+        w.reload_all(0)
+    w.set_tool("text")
+    press(w, 200, 400)
+    f = w.typing.field
+    assert f.text() == "" and f.hasFocus() or not w.isActiveWindow()
+    QTest.keyClicks(f, "Added")
+    QTest.keyClick(f, Qt.Key.Key_Return)
+    QTest.keyClicks(f, "below")
+    seen, base = f.currentCharFormat().fontPointSize(), f.document().begin().layout().lineAt(0)
+    top = f.document().documentLayout().blockBoundingRect(f.document().begin()).y()
+    shown = f.y() + 1 + top + base.y() + base.ascent() - w.viewer.pages[0].y()
+    assert "Added" not in text(w) and seen > 5
+    press(w, 300, 600)  # finishes, and opens no second field
+    assert w.typing is None and "Added below" in text(w) and w.current_tool == "text"
+    s = span(w, "Added")
+    at = s.origin * w.pdf.page(0).rotation_matrix
+    assert at.x == pytest.approx(200, abs=1) and at.y * w.viewer.scale == pytest.approx(shown, abs=1.5)
+    w.a_undo.trigger()
+    assert "Added" not in text(w)
+
+
+def test_new_text_left_empty_or_dropped(w):
+    w.set_tool("text")
+    press(w, 200, 400)
+    press(w, 200, 500)  # an empty field just moves
+    assert w.typing.adding and not w.pdf.modified
+    QTest.keyClicks(w.typing.field, "gone")
+    QTest.keyClick(w.typing.field, Qt.Key.Key_Escape)
+    assert w.typing is None and not w.pdf.modified
+
+
+def test_look_of_new_text(w):
+    w.set_tool("text")
+    press(w, 200, 400)
+    QTest.keyClicks(w.typing.field, "Big")
+    w.size_spin.setValue(20)  # the tool bar is about the text being typed
+    w._color_changed(QColor("#0000ff"))
+    f = w.typing.field.currentCharFormat()
+    assert w.typing.now()[0] == 20 and f.foreground().color().name() == "#0000ff"
+    w.typing.show_look()
+    d = w.typing.look
+    assert d.size.value() == 20 and not d.isModal() and "글꼴" in d.note.text()
+    d.bold.setChecked(True)
+    d.size.setValue(30)
+    assert w.finish_text()
+    s = span(w, "Big")
+    assert s.size == pytest.approx(30, abs=0.1) and s.color == pytest.approx((0, 0, 1)) and s.is_bold
+    assert w.text_font == (None, True, False) and w.size_spin.value() == 30  # offered again
+    press(w, 200, 600)
+    assert w.typing.now()[0] == 30 and w.typing.now()[3]
+
+
 def test_unfinished_text_is_saved_and_failure_keeps_it(w, tmp_path, monkeypatch):
     click(w, "금액", 0.01)
     QTest.keyClicks(w.typing.field, "Z")

@@ -25,7 +25,7 @@ from .folio import FoldShadow, Spine
 from .icons import icon
 from .ai_panel import WIDTH as AI_WIDTH
 from .ai_panel import AiPanel
-from .page_text import PageText
+from .page_text import NewText, PageText
 from .panels import (ArrangeBar, BookmarkTree, CommentList, HomePage, QuickBar, SidePanel, Thumbs, ToolsPanel, line,
                      small_button)
 from .print_dialog import PrintDialog
@@ -857,11 +857,15 @@ class MainWindow(Features, QMainWindow):
     def _color_changed(self, c):
         if self.current_tool in self.tool_colors:
             self.tool_colors[self.current_tool] = c
+            if self.typing and self.typing.adding:
+                self.typing.set_style(color=qcolor_to_rgb(c))
             self.viewer.set_tool(self.current_tool, c, None)
 
     def _size_changed(self, v):
         if self.current_tool in self.tool_sizes:
             self.tool_sizes[self.current_tool] = v
+            if self.typing and self.typing.adding:
+                self.typing.set_style(size=v)
             self.viewer.set_tool(self.current_tool, None, v)
 
     def restyle_selection(self):
@@ -960,10 +964,26 @@ class MainWindow(Features, QMainWindow):
         if not self.finish_text():
             return
         self.viewer.set_hover(None)
-        self.typing = PageText(self, self.viewer, pno, span, point)
+        self._type_in(PageText(self, self.viewer, pno, span, point), "본문에서 바로 고치세요")
+
+    def add_text_at(self, pno: int, point) -> None:
+        """Open an empty field at ``point`` (on the page) for new text."""
+        if self.finish_text():
+            self._type_in(NewText(self, self.viewer, pno, point, self.tool_sizes["text"],
+                                  qcolor_to_rgb(self.tool_colors["text"]), self.text_font), "글자를 바로 입력하세요")
+
+    def keep_text_style(self, size: float, color, font: tuple) -> None:
+        """Offered again for the next text."""
+        self.text_font = font
+        self.tool_sizes["text"] = max(1, round(size))
+        self.tool_colors["text"] = rgb_to_qcolor(color)
+        self._sync_tool_options()
+
+    def _type_in(self, typing: PageText, what: str) -> None:
+        self.typing = typing
         self.typing.finishWanted.connect(self.finish_text)
         self.typing.dropWanted.connect(self.drop_text)
-        self.statusBar().showMessage("본문에서 바로 고치세요 · 완료: Ctrl+Enter 또는 다른 곳 클릭 · 취소: Esc")
+        self.statusBar().showMessage(f"{what} · 완료: Ctrl+Enter 또는 다른 곳 클릭 · 취소: Esc")
 
     def finish_text(self) -> bool:
         """Put the text being corrected into the page. False: it could not be done and stays open."""
@@ -990,7 +1010,7 @@ class MainWindow(Features, QMainWindow):
             self.statusBar().clearMessage()
         else:
             self.after_edit(t.pno)
-            self.statusBar().showMessage(f"글자를 고쳤습니다 — {note}  (되돌리기: Ctrl+Z)", 10000)
+            self.statusBar().showMessage(f"{t.told} — {note}  (되돌리기: Ctrl+Z)", 10000)
         return True
 
     def drop_text(self) -> None:
@@ -1020,32 +1040,7 @@ class MainWindow(Features, QMainWindow):
                     self.after_edit(p)
                 return
             if tool == "text":
-                pt = pdf.display_to_page(pno, *data["point"])
-                page_pdf = pdf.page_copy(pno)
-                zoom = max(1.5, min(4.0, 26 / size)) * self.devicePixelRatioF()
-                family, bold, italic = self.text_font
-
-                def preview(text, fsize, fcolor, family, bold, italic):
-                    return self._to_pixmap(*pdf.preview_add(page_pdf, pt, text, fsize, fcolor, family,
-                                                            bool(bold), bool(italic), zoom))
-
-                default = fonts.default_family(pdf.font_file)
-                dlg = TextDialog(self, "글자 추가", size=size, color=self.tool_colors["text"],
-                                 bold=bold, italic=italic, preview=preview, family=family,
-                                 auto_font=f"기본 ({default})" if default else "기본 글꼴")
-                if not dlg.exec():
-                    return
-                text, fsize, fcolor = dlg.values()
-                family, _, _ = dlg.font_choice()
-                bold, italic = dlg.bold.isChecked(), dlg.italic.isChecked()
-                if text.strip():
-                    self.text_font = (family, bold, italic)  # offered again for the next text
-                    self.tool_sizes["text"] = max(1, round(fsize))
-                    self.tool_colors["text"] = rgb_to_qcolor(fcolor)
-                    self._sync_tool_options()
-                    note = pdf.add_text(pno, pt, text, fsize, fcolor, family, bold, italic)
-                    self.after_edit(pno)
-                    self.statusBar().showMessage(f"글자를 넣었습니다 — {note}", 10000)
+                self.add_text_at(pno, pdf.display_to_page(pno, *data["point"]))
                 return
             elif tool == "arrange":
                 moved = data["tables"]
@@ -1594,7 +1589,8 @@ class MainWindow(Features, QMainWindow):
             "• 선택: 글자를 끌어 선택하고 Ctrl+C로 복사, 오른쪽 클릭으로 형광펜\n"
             "• 메모·도형·스탬프: 선택 도구로 끌어서 옮기고, 모서리 점으로 크기 조절, Delete로 지우기\n"
             "• 글자·그림 수정: 글자는 클릭하면 본문에서 바로 고치기, 끌면 옮기기, Shift+끌기는 한 줄 통째로\n"
-            "  고치는 중: 완료는 Ctrl+Enter나 다른 곳 클릭, 취소는 Esc, 글꼴·크기·색은 ‘글자 모양…’ 창에서 (Ctrl+Shift+D)\n"
+            "• 글자 추가: 넣을 곳을 클릭하고 그 자리에서 바로 입력하기\n"
+            "  입력하거나 고치는 중: 완료는 Ctrl+Enter나 다른 곳 클릭, 취소는 Esc, 글꼴·크기·색은 ‘글자 모양…’ 창에서 (Ctrl+Shift+D)\n"
             "  표 안의 글자를 끌면 표가 통째로, Alt+끌기는 글자만 옮기기\n"
             "  표의 세로선을 끌면 칸 너비, 가로선을 끌면 줄 높이 조절 (Shift: 세로선은 뒤 칸을 밀고, 가로선은 표 크기를 유지)\n"
             "  그림은 끌면 옮기기, 모서리 점은 크기 조절(Shift: 비율 무시), Delete로 지우기\n"
