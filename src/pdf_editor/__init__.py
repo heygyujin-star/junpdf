@@ -1,4 +1,4 @@
-__version__ = "0.4.6"  # the same as in pyproject.toml; a test keeps them together
+__version__ = "0.4.7"  # the same as in pyproject.toml; a test keeps them together
 
 
 def main() -> None:

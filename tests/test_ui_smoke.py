@@ -339,16 +339,31 @@ def test_look_card_changes_the_chosen_text(qapp, w):
     w.viewer.choose(0, [("text", 0)])
     w._fill_look()
     before = w.viewer.page_boxes(0)[0][0]
-    assert card.size.value() == round(before.size, 1) and not card.apply_btn.isEnabled()
+    assert card.size.value() == round(before.size, 1) and not card.reset_btn.isEnabled()
     card.size.setValue(20)
     card.color.setColor(QColor(255, 0, 0))
     card.stretch.setValue(120)
-    card.apply_btn.click()
+    assert not w.pdf.modified
+    QTest.qWait(500)  # no button to press
     after = [s for s, _ in w.viewer.page_boxes(0) if s.text == before.text]
     assert len(after) == 1 and abs(after[0].size - 20) < .1 and after[0].color == (1, 0, 0)
     assert [w.viewer.page_boxes(0)[i.index][0].text for i in w.viewer.chosen_items()[1]] == [before.text]
     w._fill_look()
-    assert card.stretch.value() == 100 and not card.apply_btn.isEnabled()
+    assert card.stretch.value() == 120  # the same text, still being changed
+    wide = after[0].bbox.width
+    card.size.setValue(30)
+    card.stretch.setValue(110)
+    card.send()
+    now = next(s for s, _ in w.viewer.page_boxes(0) if s.text == before.text)  # from the start, not on top of it
+    assert abs(now.bbox.width / wide - 30 * 110 / (20 * 120)) < .05
+    card.reset_btn.click()
+    now = next(s for s, _ in w.viewer.page_boxes(0) if s.text == before.text)
+    assert abs(now.size - before.size) < .1 and now.color == before.color
+    assert not w.pdf.modified and not w.pdf.can_undo() and not w.pdf.can_redo()
+    card.bold.setChecked(True)
+    card.size.setValue(22)
+    card.size.editingFinished.emit()  # Enter, or a click elsewhere
+    assert w.viewer.page_boxes(0)[w.viewer.chosen_items()[1][0].index][0].is_bold
     w.undo()  # all of it is one step
     assert abs(w.viewer.page_boxes(0)[0][0].size - before.size) < .1 and not w.pdf.can_undo()
 
@@ -359,7 +374,11 @@ def test_look_card_follows_the_mouse_selection(qapp, w):
     w._fill_look()
     assert set(w._look_parts) == {0, 1, 2}
     w.left.look.bold.setChecked(True)
-    w.left.look.apply_btn.click()
+    w.left.look.send()
+    assert w.left.look.body.isVisibleTo(w.left.look)
+    w.left.look.size.setValue(18)  # goes on with the same text
+    w.left.look.send()
+    assert all(abs(s.size - 18) < .1 for p in range(3) for s in w.pdf.spans(p) if s.text.strip())
     assert all(s.is_bold for p in range(3) for s in w.pdf.spans(p) if s.text.strip())
 
 
@@ -423,3 +442,31 @@ def test_recent_list_of_one_file(w, tmp_path):
     w.settings.setValue("recent", str(tmp_path / "in.pdf"))  # how QSettings gives back a list of one
     w._add_recent(str(tmp_path / "b.pdf"))
     assert w._recent() == [str(tmp_path / "b.pdf"), str(tmp_path / "in.pdf")]
+
+
+def test_look_set_last_belongs_to_the_text_chosen_before(qapp, w):
+    w.pdf.add_text(0, pymupdf.Point(72, 300), "Other", 11)
+    w.reload_all(0)
+    w.set_tool("edit")
+    boxes = [s.text for s, _ in w.viewer.page_boxes(0)]
+    first, other = boxes[0], boxes.index("Other")
+    w.viewer.choose(0, [("text", 0)])
+    w._fill_look()
+    w.left.look.size.setValue(25)
+    w.viewer.choose(0, [("text", other)])  # before the change was made
+    QTest.qWait(500)
+    sizes = {s.text: round(s.size) for s, _ in w.viewer.page_boxes(0)}
+    assert sizes[first] == 25 and sizes["Other"] == 11
+    chosen = [w.viewer.page_boxes(0)[i.index][0].text for i in w.viewer.chosen_items()[1]]
+    assert chosen == ["Other"] and w.left.look.size.value() == 11
+
+
+def test_look_set_just_before_saving_is_saved(qapp, w):
+    w.set_tool("edit")
+    w.viewer.choose(0, [("text", 0)])
+    w._fill_look()
+    w.left.look.size.setValue(25)
+    assert w.save() is not False
+    with pymupdf.open(w.pdf.path) as d:
+        assert any(round(s["size"]) == 25 for b in d[0].get_text("dict")["blocks"]
+                   for line in b.get("lines", []) for s in line["spans"])

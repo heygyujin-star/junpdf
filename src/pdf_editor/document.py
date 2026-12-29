@@ -476,6 +476,12 @@ class PdfDocument:
         self.revision += 1
         return True
 
+    def take_back(self, modified: bool) -> None:
+        """Undo the last step for good, as another try takes its place."""
+        self.undo()
+        self._redo.clear()
+        self.modified = modified
+
     def redo(self) -> bool:
         if not self._redo:
             return False

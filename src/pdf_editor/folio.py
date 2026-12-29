@@ -8,7 +8,7 @@ import zlib
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (QAction, QColor, QFont, QFontMetrics, QGuiApplication, QIcon, QLinearGradient, QPainter, QPen, QPolygonF,
                            QTextOption)
 from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget,
@@ -169,8 +169,8 @@ class FoldShadow(QWidget):
 
 
 class LookCard(QFrame):
-    """Look of the chosen text, changed without a dialog."""
-    applied = Signal(dict)  # what ``PdfDocument.restyle`` is to change
+    """Look of the chosen text; every change is seen on the page at once."""
+    applied = Signal(dict)  # all that differs from the look at first, for ``PdfDocument.restyle``
     more = Signal()
 
     def __init__(self):
@@ -178,6 +178,10 @@ class LookCard(QFrame):
         self.setObjectName("lookCard")
         self._filled = False
         self._start: dict = {}
+        self._told: dict = {}  # the changes sent last
+        self._timer = QTimer(self)  # a number typed digit by digit is one change
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self.send)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(10, 8, 10, 10)
         lay.setSpacing(6)
@@ -242,11 +246,11 @@ class LookCard(QFrame):
         self.more_btn = QPushButton("자세히…")
         self.more_btn.setToolTip("미리보기, 굵기·기울기·불투명도, 밑줄·취소선")
         self.more_btn.clicked.connect(lambda: self.more.emit())
-        self.apply_btn = QPushButton("적용")
-        self.apply_btn.setObjectName("primary")
-        self.apply_btn.clicked.connect(lambda: self.applied.emit(self.changes()))
+        self.reset_btn = QPushButton("원래대로")
+        self.reset_btn.setToolTip("여기서 바꾼 모양을 모두 되돌립니다")
+        self.reset_btn.clicked.connect(self.reset)
         g.addWidget(self.more_btn, 3, 0)
-        g.addWidget(self.apply_btn, 3, 1)
+        g.addWidget(self.reset_btn, 3, 1)
         self.show_spans([])
 
     def _box(self, low, high, suffix, step, decimals, tip) -> QDoubleSpinBox:
@@ -258,6 +262,7 @@ class LookCard(QFrame):
         b.setToolTip(tip)
         b.setMinimumWidth(60)
         b.valueChanged.connect(self._touched)
+        b.editingFinished.connect(self.send)
         return b
 
     @staticmethod
@@ -277,7 +282,8 @@ class LookCard(QFrame):
         self.hint.setVisible(not spans)
         self.body.setVisible(bool(spans))
         self.what.setVisible(bool(spans))
-        self._start = {}  # nothing counts as changed while the values are put in
+        self._start, self._told = {}, {}  # nothing counts as changed while the values are put in
+        self._timer.stop()
         if not spans:
             return
         if not self._filled:
@@ -287,7 +293,8 @@ class LookCard(QFrame):
                 self.family.insertSeparator(self.family.count())
                 self.family.addItems(names)
         s = spans[0]
-        self.what.setText(f"{sum(len(x.text.strip()) for x in spans)}자")
+        self._letters = sum(len(x.text.strip()) for x in spans)
+        self.what.setText(f"{self._letters}자")
         self.family.setItemText(0, f"그대로 ({fonts.strip_subset(s.font) or '이름 없음'})")
         self.family.setToolTip(self.family.itemText(0))
         self.family.setCurrentIndex(0)
@@ -320,7 +327,31 @@ class LookCard(QFrame):
         return out
 
     def _touched(self, *_):
-        self.apply_btn.setEnabled(bool(self.changes()))
+        now = self.changes()
+        self.reset_btn.setEnabled(bool(now))
+        if now != self._told:
+            self._timer.start(300 if self._letters < 1500 else 900)
+        else:
+            self._timer.stop()
+
+    def send(self) -> None:
+        """Have the changes made now, if there are new ones."""
+        self._timer.stop()
+        now = self.changes()
+        if self._start and now != self._told:
+            self._told = now
+            self.applied.emit(now)
+
+    def reset(self) -> None:
+        self.family.setCurrentIndex(0)
+        self.size.setValue(self._start["size"])
+        self.color.setColor(self._start["color"])
+        self.stretch.setValue(100)
+        self.gap.setValue(0)
+        self.bold.setChecked(self._start["bold"])
+        self.italic.setChecked(self._start["italic"])
+        self._touched()
+        self.send()
 
 
 # ====================================================================== home page

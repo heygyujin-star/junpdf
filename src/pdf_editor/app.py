@@ -265,8 +265,10 @@ class MainWindow(Features, QMainWindow):
         self.left.opened.connect(self._tools_opened)
         self.left.closed.connect(self.toggle_left)
         self.left.look.applied.connect(self._apply_look)
-        self.left.look.more.connect(lambda: self.restyle_spans(self._look_parts))
+        self.left.look.more.connect(self._look_dialog)
         self._look_parts: dict = {}  # the text the card is about, by page
+        self._look_of: tuple = (None, 0)  # document and its revision when that was read
+        self._live: dict | None = None  # its look being changed with the card
         self._look_timer = QTimer(self)
         self._look_timer.setSingleShot(True)
         self._look_timer.timeout.connect(self._fill_look)
@@ -930,33 +932,85 @@ class MainWindow(Features, QMainWindow):
 
     def _fill_look(self):
         """The card in the folio follows the chosen text."""
-        self._look_parts = self._chosen_text()
-        self.left.look.show_spans([s for spans in self._look_parts.values() for s in spans])
+        self.left.look.send()  # what was set last still belongs to the text chosen before
+        chosen = self._chosen_text()
+        if self._live_look() and chosen and self._spots(chosen) == self._live["spots"]:
+            return  # still being changed
+        self._live, self._look_parts, self._look_of = None, chosen, (self.pdf, self.pdf.revision)
+        self.left.look.show_spans([s for spans in chosen.values() for s in spans])
+
+    @staticmethod
+    def _spots(parts: dict) -> set:
+        return {(p, s.text, round(s.origin.x), round(s.origin.y)) for p, spans in parts.items() for s in spans}
+
+    def _live_look(self) -> bool:
+        """Whether the last change of the document was the one of the card."""
+        return self._live is not None and self._live["pdf"] is self.pdf and self._live["revision"] == self.pdf.revision
+
+    def _found_again(self, parts: dict) -> dict:
+        """The pieces of text of ``parts`` as they are after a change of their look."""
+        out = {}
+        for p, spans in parts.items():
+            there = self.pdf.spans(p)
+            for s in spans:
+                near = min((q for q in there if q.text.strip() == s.text.strip()),
+                           key=lambda q: abs(q.origin - s.origin), default=None)
+                if near is not None and abs(near.origin - s.origin) < max(s.bbox.width, s.bbox.height) + s.size:
+                    out.setdefault(p, []).append(near)
+        return out
+
+    def _look_dialog(self):
+        self.left.look.send()
+        self.restyle_spans(self._found_again(self._live["parts"]) if self._live_look() else self._look_parts)
 
     def _apply_look(self, change: dict):
-        v, pdf, parts = self.viewer, self.pdf, self._chosen_text()
-        if not parts or not change:
-            return
-        pno, chosen = v.chosen_items()
-        spots = [(s.text, s.origin) for s in parts.get(pno, [])] if chosen else []
-        others = [i.key for i in chosen if i.kind != "text"]
+        """Show the look of the card on the page. Each change starts from the text as it was
+        when it was chosen, so that all of them together are one step to undo."""
+        v, pdf = self.viewer, self.pdf
+        live = self._live if self._live_look() else None
+        if live is None:
+            parts = self._look_parts
+            if not parts or not change or self._look_of != (pdf, pdf.revision):
+                return
+            live = {"pdf": pdf, "parts": parts, "spots": self._spots(parts), "modified": pdf.modified, "done": False}
+        # the same boxes stay chosen, also when others were chosen since; their numbers may change
+        pno, boxes = v.chosen_items()
+        others, held = [i.key for i in boxes if i.kind != "text"], self._spots(self._chosen_text())
+        same = held == live["spots"]
+        parts, problem, notes = live["parts"], None, []
         QApplication.setOverrideCursor(QCursor(Qt.CursorShape.WaitCursor))
         try:
-            with pdf.one_step():
-                notes = [pdf.restyle(p, spans, **change) for p, spans in parts.items()]
+            if live["done"]:
+                pdf.take_back(live["modified"])
+                live["done"] = False
+            if change:
+                with pdf.one_step():
+                    notes = [pdf.restyle(p, spans, **change) for p, spans in parts.items()]
+                live["done"] = True
         except Exception as ex:  # noqa: BLE001 - shown to the user
-            self.error(ex)
-            return
+            problem = ex
         finally:
             QApplication.restoreOverrideCursor()
-        v.clear_selection()
+        if same:
+            v.clear_selection()
         for p in parts:
             self.after_edit(p)
-        if spots:  # the same text stays chosen for the next change; its number may be another now
+        now = self._found_again(parts)
+        if boxes:
+            spots = self._spots(now) if same else held
             v.choose(pno, [("text", i) for i, (s, _) in enumerate(v.page_boxes(pno))
-                           if any(s.text == text and abs(s.origin - at) < 1 for text, at in spots)] + others)
-        self._look_timer.start(0)
-        self.statusBar().showMessage(f"글자 모양을 바꿨습니다 — {notes[0]}  (되돌리기: Ctrl+Z)", 10000)
+                           if self._spots({pno: [s]}) <= spots] + others)
+            now = self._chosen_text() if same else now
+        live["spots"], live["revision"] = self._spots(now), pdf.revision
+        self._live = live
+        self._look_timer.stop()
+        if problem is not None:
+            self._live = None
+            self.error(problem)
+            self._fill_look()
+            return
+        self.statusBar().showMessage(f"글자 모양을 바꿨습니다 — {notes[0]}  (되돌리기: Ctrl+Z)" if change
+                                     else "글자 모양을 원래대로 되돌렸습니다.", 10000)
 
     # ---------------------------------------------------------------- text corrected on the page
     def edit_text(self, pno: int, span, point=None) -> None:
@@ -987,6 +1041,7 @@ class MainWindow(Features, QMainWindow):
 
     def finish_text(self) -> bool:
         """Put the text being corrected into the page. False: it could not be done and stays open."""
+        self.left.look.send()  # a look just set counts too
         t = self.typing
         if t is None:
             return True
