@@ -1,6 +1,6 @@
 [project]
 name = "pdf-editor"
-version = "0.4.3"
+version = "0.4.4"
 description = "JunPDF (준PDF): a PDF viewer and editor for Windows"
 license = "AGPL-3.0-or-later"
 license-files = ["LICENSE"]

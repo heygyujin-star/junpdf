@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import (QAction, QColor, QFont, QFontMetrics, QIcon, QLinearGradient, QPainter, QPen, QPolygonF,
+from PySide6.QtGui import (QAction, QColor, QFont, QFontMetrics, QGuiApplication, QIcon, QLinearGradient, QPainter, QPen, QPolygonF,
                            QTextOption)
 from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget,
                                QListWidgetItem, QPushButton, QSizePolicy, QStyle, QStyledItemDelegate, QToolButton,
@@ -49,6 +49,12 @@ def paint_brush(p: QPainter, start: QPointF, end: QPointF, width: float, seed: i
     p.setBrush(ink)
     p.drawPolygon(QPolygonF(upper + lower[::-1]))
     p.restore()
+
+
+def _scale() -> float:
+    """How many dots of the screen a point takes: a picture made for 100% is blurred at 150%."""
+    screen = QGuiApplication.primaryScreen()
+    return screen.devicePixelRatio() if screen else 1.0
 
 
 class SpineButton(QToolButton):
@@ -119,7 +125,7 @@ class Spine(QWidget):
         lay.setContentsMargins(0, 10, 0, 8)
         lay.setSpacing(2)
         pic = QLabel()
-        pic.setPixmap(logo.pixmap(QSize(40, 40)))
+        pic.setPixmap(logo.pixmap(QSize(40, 40), _scale()))
         lay.addWidget(pic, 0, Qt.AlignmentFlag.AlignHCenter)
         name = QLabel(APP_NAME)
         name.setObjectName("spineName")
@@ -335,7 +341,7 @@ class HomeCard(QPushButton):
         pic.setObjectName("cardIcon")
         pic.setFixedSize(38, 38)
         pic.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        pic.setPixmap(icon(action.property("iconName"), ACCENT).pixmap(QSize(24, 24)))
+        pic.setPixmap(icon(action.property("iconName"), ACCENT).pixmap(QSize(24, 24), _scale()))
         h.addWidget(pic)
         v = QVBoxLayout()
         v.setSpacing(1)

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from PySide6.QtCore import QByteArray, QRectF, Qt
-from PySide6.QtGui import QIcon, QPainter, QPixmap
+from PySide6.QtCore import QByteArray, QRect, QRectF, QSize, Qt
+from PySide6.QtGui import QIcon, QIconEngine, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
 PAGE = '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>'
@@ -27,7 +27,9 @@ SHAPES = {
     "redo": '<path d="M16 5l4 4-4 4"/><path d="M20 9H10a5 5 0 0 0 0 10h5"/>',
     "search": '<circle cx="11" cy="11" r="6"/><path d="M15.5 15.5L21 21"/>',
     "select": '<path d="M6 3l12 10-6 .8L15.5 20l-2.7 1.3L10 15l-4 4z"/>',
-    "hand": '<path d="M8 13V6.5a1.5 1.5 0 0 1 3 0V11V4.5a1.5 1.5 0 0 1 3 0V11V6a1.5 1.5 0 0 1 3 0v8c0 4-2 7-6 7-3 0-4.5-1.5-6-4l-2-3.5c-.6-1.5 1.200-2.3 2.200-1.200z"/>',
+    "hand": '<path d="M8 12.500V6.600a1.300 1.300 0 0 1 2.600 0V11M10.600 11V5.100a1.300 1.300 0 0 1 2.600 0V11'
+            'M13.200 11V6.100a1.300 1.300 0 0 1 2.600 0v5.400M15.800 11.500V8.600a1.300 1.300 0 0 1 2.600 0V15'
+            'c0 3.600-2.600 6-6.200 6-2.600 0-4.200-1-5.600-3.200l-2.300-3.600c-.9-1.500 1-2.900 2.200-1.600L8 14.300v-1.800"/>',
     "text": '<path d="M5 7V5h14v2"/><path d="M12 5v14M9 19h6"/>',
     "edit": '<path d="M4 20l1-5L16 4l4 4L9 19z"/><path d="M13.5 6.5l4 4"/>',
     "edit_pdf": PAGE + '<path d="M9 16l5-5 2 2-5 5H9z"/>',
@@ -98,25 +100,48 @@ SHAPES = {
 }
 
 
-def _draw(name: str, color: str, px: int) -> QPixmap:
-    svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="COLOR" '
-           'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'
-           + SHAPES[name] + "</svg>").replace("COLOR", color)
-    pm = QPixmap(px, px)
-    pm.fill(Qt.GlobalColor.transparent)
-    p = QPainter(pm)
-    QSvgRenderer(QByteArray(svg.encode())).render(p, QRectF(0, 0, px, px))
-    p.end()
-    return pm
+def _svg(name: str, color: str) -> QByteArray:
+    return QByteArray(('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="COLOR" '
+                       'stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">'
+                       + SHAPES[name] + "</svg>").replace("COLOR", color).encode())
+
+
+class _Engine(QIconEngine):
+    """Draws the lines anew at whatever size is asked, so they stay sharp on every scale of the screen.
+
+    A fixed set of pictures is stretched by Windows when the screen is set to 125% or 150%."""
+
+    def __init__(self, name: str, color: str, checked: str | None):
+        super().__init__()
+        self.given = (name, color, checked)
+
+    def _color(self, mode, state) -> str:
+        name, color, checked = self.given
+        if mode == QIcon.Mode.Disabled:
+            return "#b4bac3"
+        return checked if checked and state == QIcon.State.On else color
+
+    def paint(self, painter, rect, mode, state):
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        QSvgRenderer(_svg(self.given[0], self._color(mode, state))).render(painter, QRectF(rect))
+
+    def pixmap(self, size, mode, state):
+        pm = QPixmap(size)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        self.paint(p, QRect(0, 0, size.width(), size.height()), mode, state)
+        p.end()
+        return pm
+
+    def scaledPixmap(self, size, mode, state, scale):
+        pm = self.pixmap(QSize(round(size.width() * scale), round(size.height() * scale)), mode, state)
+        pm.setDevicePixelRatio(scale)
+        return pm
+
+    def clone(self):
+        return _Engine(*self.given)
 
 
 @lru_cache(maxsize=None)
-def icon(name: str, color: str = "#3f4650", checked: str | None = None) -> QIcon:
-    out = QIcon()
-    for px in (20, 24, 40, 48, 72):
-        out.addPixmap(_draw(name, color, px))
-        out.addPixmap(_draw(name, "#b4bac3", px), QIcon.Mode.Disabled)
-        if checked:
-            for mode in (QIcon.Mode.Normal, QIcon.Mode.Active):
-                out.addPixmap(_draw(name, checked, px), mode, QIcon.State.On)
-    return out
+def icon(name: str, color: str = "#2f353d", checked: str | None = None) -> QIcon:
+    return QIcon(_Engine(name, color, checked))
